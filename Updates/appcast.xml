@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>SuperSnippetto</title>
+        <item>
+            <title>0.4.0</title>
+            <pubDate>Sat, 17 Oct 2026 09:38:26 +0200</pubDate>
+            <link>https://github.com/videomakerWCR/SuperSnippetto</link>
+            <sparkle:version>9</sparkle:version>
+            <sparkle:shortVersionString>0.4.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/videomakerWCR/SuperSnippetto/releases/download/v0.4.0/SuperSnippetto-0.4.0-macOS-arm64.zip" length="3373516" type="application/octet-stream" sparkle:edSignature="jJSpG8pjm8pTFSpaZowPIXUZrJMF93PLu/IkY237M51YyQCVJs+jr+fxclNcLLR3HqSLRORGqkkf7s/2/XhHDg=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: IiRVURmsTWhabK0xKDGmiKY4jQRzrZ9sruVp/wTCVxcajmSJTP0qWdiqLBDhK1126Yq6iDpQzXpnVW3r0OZtAQ==
+length: 1228
+-->

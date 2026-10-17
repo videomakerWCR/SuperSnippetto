@@ -1,4 +1,4 @@
-SUPERSNIPPETTO 0.3.5
+SUPERSNIPPETTO 0.4.0
 Implementazione macOS indipendente di un espansore di testo.
 La ricostruzione integrale di aText resta incompleta: Verifica.txt e
 Analisi/Copertura.csv descrivono puntualmente lo stato.
@@ -132,5 +132,15 @@ Import unisce i dati senza sostituire silenziosamente elementi differenti.
 Le macro specifiche di TextExpander non sono convertite; .atext è parziale.
 Vedi Analisi/Importazione-aText.json per evidenze e limiti della conversione.
 ./build.sh ricompila e firma localmente con i Command Line Tools Apple.
-./test.sh esegue i 641 controlli; non simula input né abilita permessi di sistema.
+./test.sh esegue i 661 controlli; non simula input né abilita permessi di sistema.
+
+AGGIORNAMENTI E BARRA DEI MENU
+In Impostazioni > Aggiornamenti puoi attivare/disattivare controlli e download
+automatici. L’app controlla ogni 6 ore mentre è in esecuzione. I pacchetti
+firmati vengono preparati in background e installati quando scegli Esci,
+oppure con Installa aggiornamento e riavvia. Il menu permette la verifica manuale.
+Chiudendo l’ultima finestra l’app continua nella barra superiore e scompare
+dal Dock. Apri libreria la mostra nuovamente. I permessi macOS restano gestiti
+dall’utente e possono essere richiesti di nuovo dopo un aggiornamento.
+Repository: https://github.com/videomakerWCR/SuperSnippetto
 Source/ contiene il codice, Tests/ i controlli, Analisi/ le evidenze e copertura.

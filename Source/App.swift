@@ -21,6 +21,10 @@ extension AppScope {
 }
 
 final class DesktopDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        DesktopController.current?.engine.start()
+        DesktopController.current?.updater.start()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let controller = DesktopController.current else { return .terminateNow }
@@ -33,15 +37,21 @@ final class DesktopController: ObservableObject {
     let store: LibraryStore
     let engine: ExpansionEngine
     let folderSync: LibraryFolderSync
+    let updater = AppUpdater()
     @Published var error: String?
     @Published var showingHelp = false
     @Published var showingBackups = false
     @Published var showingTrash = false
     private var quickPanel: QuickSearchPanel?
     private var cancellables = Set<AnyCancellable>()
+    private var closingWindowObserver: NSObjectProtocol?
     init(store: LibraryStore, engine: ExpansionEngine) {
         self.store = store; self.engine = engine; self.folderSync = LibraryFolderSync(store: store)
         Self.current = self
+        updater.beforeInstall = { [weak self] in self?.saveBeforeExit() ?? false }
+        closingWindowObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.updateDockVisibilityAfterClose()
+        }
         engine.onError = { [weak self] message in DispatchQueue.main.async { self?.error = message } }
         engine.onShowSearch = { [weak self] in self?.showQuickSearch() }
         store.$data.dropFirst().debounce(for: .milliseconds(400), scheduler: RunLoop.main).sink { [weak self] _ in
@@ -50,6 +60,14 @@ final class DesktopController: ObservableObject {
             catch { self.error = error.localizedDescription }
         }.store(in: &cancellables)
         folderSync.start()
+    }
+    deinit { if let closingWindowObserver { NotificationCenter.default.removeObserver(closingWindowObserver) } }
+    func showInDock() { NSApp.setActivationPolicy(.regular) }
+    private func updateDockVisibilityAfterClose() {
+        DispatchQueue.main.async {
+            let hasWindow = NSApp.windows.contains { !($0 is NSPanel) && $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
+            if !hasWindow { NSApp.setActivationPolicy(.accessory) }
+        }
     }
     func showQuickSearch() {
         let destination = engine.captureDestination()
@@ -134,7 +152,7 @@ struct SuperSnippettoApp: App {
         WindowGroup("SuperSnippetto", id: "library") {
             LibraryView(store: store, engine: engine, controller: controller)
                 .frame(minWidth: 1000, minHeight: 650)
-                .onAppear { engine.start(); if let error = store.lastError { controller.error = error } }
+                .onAppear { controller.showInDock(); engine.start(); if let error = store.lastError { controller.error = error } }
                 .alert("SuperSnippetto", isPresented: Binding(get: { controller.error != nil }, set: { if !$0 { controller.error = nil } })) {
                     Button("OK") { controller.error = nil }
                 } message: { Text(controller.error ?? "") }
@@ -155,9 +173,9 @@ struct SuperSnippettoApp: App {
             }
             CommandGroup(replacing: .help) { Button("Guida a SuperSnippetto") { controller.showingHelp = true } }
         }
-        Settings { PreferencesView(store: store, engine: engine, controller: controller, sync: controller.folderSync).frame(width: 680, height: 700) }
+        Settings { PreferencesView(store: store, engine: engine, controller: controller, sync: controller.folderSync, updater: controller.updater).frame(width: 680, height: 700).onAppear { controller.showInDock() } }
         MenuBarExtra("SuperSnippetto", systemImage: "text.cursor") {
-            MenuContent(store: store, engine: engine, controller: controller)
+            MenuContent(store: store, engine: engine, controller: controller, updater: controller.updater)
         }
     }
 }
@@ -166,12 +184,17 @@ struct MenuContent: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var engine: ExpansionEngine
     @ObservedObject var controller: DesktopController
+    @ObservedObject var updater: AppUpdater
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Text(engine.status)
         Toggle("Espansione attiva", isOn: Binding(get: { !store.data.paused }, set: { store.data.paused = !$0; if $0 { engine.start() } }))
         Button("Cerca e inserisci… (\(store.data.effectiveSearchHotkey.label))", action: controller.showQuickSearch)
-        Button("Apri libreria") { openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Apri libreria") { controller.showInDock(); openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
+        if #available(macOS 14, *) { SettingsLink { Text("Impostazioni…") } }
+        else { Button("Impostazioni…") { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil); NSApp.activate(ignoringOtherApps: true) } }
+        if updater.readyToInstall { Button("Installa aggiornamento e riavvia", action: updater.install) }
+        else { Button("Controlla aggiornamenti…", action: updater.check).disabled(!updater.canCheck) }
         Divider()
         ForEach(store.data.snippets.filter { $0.enabled }.prefix(18)) { snippet in
             Button(snippet.title.isEmpty ? snippet.abbreviation : snippet.title) { engine.expand(snippet) }
@@ -179,9 +202,9 @@ struct MenuContent: View {
         Divider()
         Button("Importa…", action: controller.importLibrary)
         Button("Esporta…", action: controller.exportLibrary)
-        Button("Backup e ripristino…") { controller.showingBackups = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
-        Button("Cestino…") { controller.showingTrash = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
-        Button("Guida") { controller.showingHelp = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Backup e ripristino…") { controller.showInDock(); controller.showingBackups = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Cestino…") { controller.showInDock(); controller.showingTrash = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
+        Button("Guida") { controller.showInDock(); controller.showingHelp = true; openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
         Divider()
         Button("Esci") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -545,6 +568,7 @@ struct PreferencesView: View {
     @ObservedObject var engine: ExpansionEngine
     @ObservedObject var controller: DesktopController
     @ObservedObject var sync: LibraryFolderSync
+    @ObservedObject var updater: AppUpdater
     @State private var loginError: String?
     @State private var capturingSearchHotkey = false
     @State private var searchHotkeyError: String?
@@ -554,6 +578,18 @@ struct PreferencesView: View {
     }
     var body: some View {
         Form {
+            Section("Aggiornamenti") {
+                Toggle("Controlla aggiornamenti in background", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
+                Toggle("Scarica e prepara automaticamente gli aggiornamenti", isOn: Binding(get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 })).disabled(!updater.automaticChecks)
+                Text(updater.status).font(.caption).foregroundStyle(.secondary)
+                if let date = updater.lastCheck { Text("Ultimo controllo: \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Controlla adesso", action: updater.check).disabled(!updater.canCheck)
+                    if updater.readyToInstall { Button("Installa e riavvia", action: updater.install) }
+                    Button("Apri le release") { NSWorkspace.shared.open(UpdateSource.repository.appendingPathComponent("releases")) }
+                }
+                Text("Controllo ogni 6 ore. I download firmati vengono preparati in background e installati quando esci dall’app, oppure con Installa e riavvia. Chiudere la finestra lascia SuperSnippetto nella barra dei menu, senza icona nel Dock.").font(.caption).foregroundStyle(.secondary)
+            }
             Section("Ricerca rapida") {
                 HStack {
                     Text("Scorciatoia globale")

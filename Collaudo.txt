@@ -1,4 +1,23 @@
-AGGIORNAMENTO 0.3.5 — ICLOUD DRIVE E PREDEFINITI
+AGGIORNAMENTO 0.4.0 — AGGIORNAMENTI FIRMATI E BARRA DEI MENU
+
+Sparkle 2.10.0 scaricato dalla distribuzione ufficiale con SHA-256 vincolato;
+framework e helper mantengono la firma del fornitore. Feed e archivi Ed25519,
+chiave privata nel Portachiavi, verifica prima dell’estrazione.
+20 nuovi controlli su origine/percorsi degli archivi, configurazione,
+chiave pubblica e rifiuto di una firma falsa. Totale: 661 controlli superati.
+Controlli e download configurabili; installazione all’uscita o con riavvio.
+LSUIElement e passaggio dinamico fra accessorio e app con finestra.
+Verificati sul processo installato: activationPolicy=accessory dopo la chiusura
+dell’ultima finestra, processo ancora attivo; activationPolicy=regular dopo
+la riapertura. Impostazioni mostra entrambi i controlli automatici attivi.
+Archivio estratto con ditto: framework, symlink e firma profonda validi;
+eseguibile identico a quello installato. Feed e archivio verificati con la
+chiave pubblica inclusa nell’app; una copia alterata dell’archivio è rifiutata.
+La libreria è identica prima/dopo l’installazione. I permessi macOS devono
+essere riabilitati dall’utente dopo questa nuova firma ad hoc.
+Non è ancora provata un’installazione automatica fra due versioni pubblicate.
+
+PRECEDENTE AGGIORNAMENTO 0.3.5 — ICLOUD DRIVE E PREDEFINITI
 Impostazioni > Sincronizzazione tramite cartella > Usa iCloud Drive crea e
 configura la cartella iCloud Drive/SuperSnippetto per il database condiviso.
 Riusare la stessa cartella è idempotente; i dati remoti e locali vengono uniti
