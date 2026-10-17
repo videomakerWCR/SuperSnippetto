@@ -16,6 +16,9 @@ chiave pubblica inclusa nell’app; una copia alterata dell’archivio è rifiut
 La libreria è identica prima/dopo l’installazione. I permessi macOS devono
 essere riabilitati dall’utente dopo questa nuova firma ad hoc.
 Non è ancora provata un’installazione automatica fra due versioni pubblicate.
+Pubblicata la 0.4.0 su videomakerWCR/SuperSnippetto: il feed pubblico è identico
+al firmato locale. Il controllo manuale nell’app installata risponde che la
+0.4.0 è la versione più recente, confermando il percorso di verifica online.
 
 PRECEDENTE AGGIORNAMENTO 0.3.5 — ICLOUD DRIVE E PREDEFINITI
 Impostazioni > Sincronizzazione tramite cartella > Usa iCloud Drive crea e
