@@ -9,7 +9,6 @@ extension SnippetKind {
     var label: String {
         switch self { case .plain: return "Testo"; case .rich: return "Testo formattato"; case .html: return "HTML"; case .image: return "Immagine"; case .shell: return "Script shell"; case .appleScript: return "AppleScript"; case .javascript: return "JavaScript (JXA)" }
     }
-    var isScript: Bool { [.shell, .appleScript, .javascript].contains(self) }
 }
 extension TriggerMode {
     var label: String {
@@ -78,10 +77,13 @@ final class DesktopController: ObservableObject {
         if quickPanel == nil {
             quickPanel = QuickSearchPanel()
         }
-        quickPanel?.contentView = NSHostingView(rootView: QuickSearchView(store: store) { [weak self] snippet in
+        quickPanel?.contentView = NSHostingView(rootView: QuickSearchView(store: store, insert: { [weak self] snippet in
             self?.quickPanel?.orderOut(nil)
             DispatchQueue.main.async { self?.engine.expand(snippet, destination: destination) }
-        })
+        }, copy: { [weak self] snippet in
+            self?.quickPanel?.orderOut(nil)
+            DispatchQueue.main.async { self?.engine.copy(snippet, destination: destination) }
+        }))
         quickPanel?.contentView?.layoutSubtreeIfNeeded()
         quickPanel?.center(); quickPanel?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
@@ -573,6 +575,10 @@ struct PreferencesView: View {
     @State private var capturingSearchHotkey = false
     @State private var searchHotkeyError: String?
     @State private var cloudError: String?
+    @AppStorage(ExpansionPreferences.plainPaste) private var plainPaste = false
+    @AppStorage(ExpansionPreferences.slowClipboard) private var slowClipboard = false
+    @State private var showingDiagnostics = false
+    @State private var diagnosticReport = ""
     private var defaults: Binding<SnippetDefaults> {
         Binding(get: { store.data.snippetDefaults ?? SnippetDefaults() }, set: { store.data.snippetDefaults = $0 })
     }
@@ -607,6 +613,14 @@ struct PreferencesView: View {
                 TextField("Separatori", text: Binding(get: { store.data.delimiters.replacingOccurrences(of: "\t", with: "\\t").replacingOccurrences(of: "\n", with: "\\n") }, set: { store.data.delimiters = $0.replacingOccurrences(of: "\\t", with: "\t").replacingOccurrences(of: "\\n", with: "\n") }))
                 Text("Uno spazio è un separatore. Usa \\t per Tab e \\n per Invio.").font(.caption).foregroundStyle(.secondary)
                 TextField("App escluse (bundle ID, separati da virgole)", text: Binding(get: { store.data.excludedApps.joined(separator: ",") }, set: { store.data.excludedApps = $0.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } }))
+            }
+            Section("Incolla e diagnostica") {
+                Toggle("Incolla come testo semplice", isOn: $plainPaste)
+                Toggle("Dai più tempo all’app per leggere gli appunti", isOn: $slowClipboard)
+                Button("Mostra registro espansione…") {
+                    diagnosticReport = engine.diagnosticReport
+                    showingDiagnostics = true
+                }
             }
             Section("Predefiniti dei nuovi frammenti") {
                 Picker("Quando espandere", selection: defaults.trigger) {
@@ -665,6 +679,25 @@ struct PreferencesView: View {
             }
         }.formStyle(.grouped).padding().sheet(isPresented: $capturingSearchHotkey) {
             HotkeyCaptureSheet(engine: engine, title: "Scorciatoia della ricerca rapida", onRecord: engine.setSearchHotkey)
+        }.sheet(isPresented: $showingDiagnostics) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Registro espansione").font(.headline)
+                Text("Ultimi 80 eventi di questa sessione. Il registro resta in memoria e non contiene testo digitato, frammenti o appunti.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(diagnosticReport.isEmpty ? "Nessun evento registrato." : diagnosticReport)
+                        .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Button("Copia registro") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnosticReport, forType: .string)
+                    }.disabled(diagnosticReport.isEmpty)
+                    Spacer()
+                    Button("Chiudi") { showingDiagnostics = false }.keyboardShortcut(.defaultAction)
+                }
+            }.padding().frame(width: 560, height: 330)
         }
     }
 }

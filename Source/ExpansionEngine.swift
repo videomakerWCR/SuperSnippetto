@@ -6,6 +6,24 @@ import Combine
 private let expansionEventMarker: Int64 = 0x455350414E534F
 private let hotKeySignature: OSType = 0x4553504C
 
+enum ExpansionPreferences {
+    static let plainPaste = "ExpansionPlainPaste"
+    static let slowClipboard = "ExpansionSlowClipboard"
+}
+
+private enum TextInputRole {
+    static func accepts(_ role: String, secure: Bool, selectionWritable: () -> Bool) -> Bool {
+        guard !secure else { return false }
+        switch role {
+        case kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole: return true
+        // Some contenteditable controls are exposed as groups. Require an editable
+        // selection instead of accepting generic groups or web pages as text fields.
+        case kAXGroupRole: return selectionWritable()
+        default: return false
+        }
+    }
+}
+
 /// Captured before the search panel takes focus; kept in memory for this insertion only.
 struct ExpansionDestination {
     let application: NSRunningApplication
@@ -47,8 +65,6 @@ final class ExpansionEngine: ObservableObject {
     }
     private var pendingTrigger: PendingTrigger?
     private var activeTrigger: PendingTrigger?
-    private var expansionTarget: NSRunningApplication?
-    private var expansionFocus: AXUIElement?
     private var interrupted = false
 
     private let store: LibraryStore
@@ -64,6 +80,9 @@ final class ExpansionEngine: ObservableObject {
     var searchHotkey: SearchHotkey { store.data.effectiveSearchHotkey }
     private var busy = false
     private var pasteboardRestoration: DispatchWorkItem?
+    private var preparedChrome: NSRunningApplication?
+    private var diagnostics: [String] = []
+    private var lastDiagnostic: String?
     private let scriptQueue = DispatchQueue(label: "local.espanso.scripts", qos: .userInitiated)
 
     init(store: LibraryStore) {
@@ -71,8 +90,31 @@ final class ExpansionEngine: ObservableObject {
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             self?.resetBuffer()
             self?.rememberExternalApplication()
+            self?.prepareChromeAccessibility()
         }
         rememberExternalApplication()
+    }
+
+    // Only stage messages, app bundle identifiers and AX metadata are recorded.
+    // Keep the last 80 events in memory and coalesce repeated focus checks.
+    var diagnosticReport: String { diagnostics.joined(separator: "\n") }
+
+    private func log(_ message: String, app: NSRunningApplication? = nil) {
+        let entry = app?.bundleIdentifier.map { "[\($0)] \(message)" } ?? message
+        guard entry != lastDiagnostic else { return }
+        lastDiagnostic = entry
+        if diagnostics.count == 80 { diagnostics.removeFirst() }
+        diagnostics.append("\(Date().formatted(date: .omitted, time: .standard))  \(entry)")
+    }
+
+    private func prepareChromeAccessibility() {
+        guard running, let app = NSWorkspace.shared.frontmostApplication,
+              let id = app.bundleIdentifier, id == "com.google.Chrome" || id.hasPrefix("com.google.Chrome."),
+              !IsSecureEventInputEnabled(), preparedChrome?.isEqual(app) != true else { return }
+        preparedChrome = app
+        // Chromium lazily exposes web content to macOS accessibility clients.
+        let result = AXUIElementSetAttributeValue(AXUIElementCreateApplication(app.processIdentifier), "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        log("Supporto accessibilità web richiesto (AX \(result.rawValue)).", app: app)
     }
 
     private func rememberExternalApplication() {
@@ -87,7 +129,7 @@ final class ExpansionEngine: ObservableObject {
         guard let app = lastExternalApplication, !app.isTerminated else { return nil }
         let focus: AXUIElement?
         if AXIsProcessTrusted(), !IsSecureEventInputEnabled() {
-            focus = focusedElement(in: app) ?? lastExternalFocus
+            focus = focusedElement(in: app) ?? (NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier ? nil : lastExternalFocus)
         } else { focus = nil }
         var focusPID: pid_t = 0
         if let focus, AXUIElementGetPid(focus, &focusPID) == .success, focusPID == app.processIdentifier, isTextInput(focus) {
@@ -117,12 +159,14 @@ final class ExpansionEngine: ObservableObject {
         var listening = CGPreflightListenEventAccess()
         if prompt && !listening { listening = CGRequestListenEventAccess() }
         guard accessibility && listening else {
+            log("Motore fermo: Accessibilità \(accessibility ? "sì" : "no"), Monitoraggio input \(listening ? "sì" : "no").")
             status = "Abilita Accessibilità e Monitoraggio input nelle Impostazioni di Sistema, poi premi Avvia."
             return
         }
         let types: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: expansionTapCallback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            log("Motore fermo: il monitor della tastiera non è disponibile.")
             status = "Impossibile ascoltare la tastiera. Controlla i permessi e riavvia l’app."
             return
         }
@@ -132,6 +176,8 @@ final class ExpansionEngine: ObservableObject {
         CGEvent.tapEnable(tap: tap, enable: true)
         running = true
         status = "Espansione attiva"
+        log("Motore di espansione avviato.")
+        prepareChromeAccessibility()
         resetBuffer()
         refreshHotkeys()
     }
@@ -155,6 +201,7 @@ final class ExpansionEngine: ObservableObject {
 
     fileprivate func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            log(type == .tapDisabledByTimeout ? "Monitor tastiera riattivato dopo un timeout." : "Monitor tastiera riattivato dopo un’interruzione.")
             resetBuffer()
             if running, let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
             return Unmanaged.passUnretained(event)
@@ -162,6 +209,7 @@ final class ExpansionEngine: ObservableObject {
         guard event.getIntegerValueField(.eventSourceUserData) != expansionEventMarker else { return Unmanaged.passUnretained(event) }
         if let trigger = activeTrigger ?? pendingTrigger,
            NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier {
+            log("Espansione interrotta da un nuovo input.", app: trigger.target)
             interrupted = true
             activeTrigger = nil
             pendingTrigger = nil
@@ -208,6 +256,7 @@ final class ExpansionEngine: ObservableObject {
         buffer = String(buffer.suffix(256))
         guard let match = matchCurrentBuffer() else { return Unmanaged.passUnretained(event) }
         guard let target = NSWorkspace.shared.frontmostApplication, let focus = focusedElement else { return Unmanaged.passUnretained(event) }
+        log("Abbreviazione riconosciuta.", app: target)
         resetBuffer()
         // The incoming key has not reached the destination. Remove only characters already delivered.
         let deleteCount = max(0, match.deleteCount - typed.count)
@@ -221,31 +270,46 @@ final class ExpansionEngine: ObservableObject {
     }
 
     private func contextAllowsExpansion() -> Bool {
-        guard !IsSecureEventInputEnabled(), AXIsProcessTrusted(), let application = NSWorkspace.shared.frontmostApplication else { return false }
+        guard let application = NSWorkspace.shared.frontmostApplication else { return false }
         guard application.bundleIdentifier != Bundle.main.bundleIdentifier else { return false }
-        rememberExternalApplication()
-        guard libraryAllows(application.bundleIdentifier ?? "") else { return false }
-        let appElement = AXUIElementCreateApplication(application.processIdentifier)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            resetBuffer(); return false
+        guard !IsSecureEventInputEnabled(), AXIsProcessTrusted() else {
+            log("Contesto bloccato: input protetto o Accessibilità non disponibile.", app: application)
+            return false
         }
-        let element = value as! AXUIElement
+        rememberExternalApplication()
+        guard libraryAllows(application.bundleIdentifier ?? "") else {
+            log(store.data.paused ? "Espansione in pausa." : "App esclusa dalle impostazioni.", app: application)
+            return false
+        }
+        guard let element = focusedElement(in: application, reportFailure: true) else { return false }
+        guard isTextInput(element, report: application) else { return false }
         if let focusedElement, !CFEqual(focusedElement, element) { buffer = "" }
         self.focusedElement = element
-        guard isTextInput(element) else { return false }
         lastExternalFocus = element
         return true
     }
 
-    private func isTextInput(_ element: AXUIElement) -> Bool {
+    private func isTextInput(_ element: AXUIElement, report app: NSRunningApplication? = nil) -> Bool {
         var subrole: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        guard (subrole as? String) != (kAXSecureTextFieldSubrole as String) else { return false }
+        let secure = (subrole as? String) == kAXSecureTextFieldSubrole
+        guard !secure else {
+            if let app { log("Campo protetto: espansione bloccata.", app: app) }
+            return false
+        }
         var role: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-        return [kAXTextFieldRole as String, kAXTextAreaRole as String, kAXComboBoxRole as String].contains(role as? String ?? "")
+        let roleName = role as? String ?? ""
+        let allowed = TextInputRole.accepts(roleName, secure: secure) {
+            var writable = DarwinBoolean(false)
+            return AXUIElementIsAttributeSettable(element, kAXSelectedTextRangeAttribute as CFString, &writable) == .success && writable.boolValue
+        }
+        if let app {
+            let knownRoles = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXGroupRole, "AXWebArea", kAXStaticTextRole, kAXUnknownRole, kAXWindowRole]
+            let label = knownRoles.contains(roleName) ? roleName : "altro"
+            log(allowed ? "Campo riconosciuto (\(label))." : "Campo non riconosciuto (\(label)).", app: app)
+        }
+        return allowed
     }
 
     fileprivate func triggerHotkey(_ identifier: UInt32) {
@@ -310,6 +374,7 @@ final class ExpansionEngine: ObservableObject {
         let target = trigger?.target ?? destination?.application
         guard !busy, !IsSecureEventInputEnabled(), AXIsProcessTrusted(), let target,
               store.isEnabled(snippet, appID: target.bundleIdentifier ?? "") else {
+            log("Inserimento bloccato: permessi, contesto o regole del frammento.", app: target)
             if let trigger { recoverSuppressedText(trigger) }
             else if !AXIsProcessTrusted() { onError?("Abilita Accessibilità per SuperSnippetto nelle Impostazioni di Sistema prima di inserire testo nelle altre app.") }
             else if store.data.paused { onError?("L’espansione è in pausa. Riattivala dal menu nella barra di macOS.") }
@@ -317,17 +382,19 @@ final class ExpansionEngine: ObservableObject {
             else { onError?("Il frammento non è disponibile nell’app corrente o il campo è protetto.") }
             return
         }
-        if let trigger, !sameFocus(target: trigger.target, focus: trigger.focus) { return }
+        if let trigger, !sameFocus(target: trigger.target, focus: trigger.focus) {
+            log("Il campo è cambiato prima dell’espansione.", app: target)
+            return
+        }
         resetBuffer()
         busy = true
         interrupted = false
-        expansionTarget = target
-        expansionFocus = trigger?.focus ?? destination?.focus
         activeTrigger = trigger
         prepareExpansion(snippet, typedAbbreviation: typedAbbreviation, destination: destination) { [weak self] result in
             guard let self else { return }
             switch result {
             case .failure(let error):
+                self.log((error as NSError).code == NSUserCancelledError ? "Preparazione annullata." : "Preparazione del frammento fallita.", app: target)
                 self.activeTrigger = nil
                 self.busy = false
                 if let trigger, !self.interrupted { self.recoverSuppressedText(trigger) }
@@ -335,23 +402,30 @@ final class ExpansionEngine: ObservableObject {
             case .success(let output):
                 guard !self.interrupted, !IsSecureEventInputEnabled(), AXIsProcessTrusted(), !target.isTerminated,
                       self.store.isEnabled(snippet, appID: target.bundleIdentifier ?? "") else {
+                    self.log("Contesto cambiato durante la preparazione.", app: target)
                     self.activeTrigger = nil
                     self.busy = false
                     if let trigger, !self.interrupted { self.recoverSuppressedText(trigger) }
                     return
                 }
+                // An ordinary automatic expansion already owns the correct field.
+                // Don't reactivate its app or yield to later keystrokes before pasting.
+                if let trigger, self.sameFocus(target: target, focus: trigger.focus) {
+                    self.deliver(output, snippet: snippet, deleteCount: deleteCount, trailingDelimiter: trailingDelimiter, target: target, focus: trigger.focus)
+                    return
+                }
                 if #available(macOS 14, *) { NSApp.yieldActivation(to: target) }
                 target.activate(options: [])
                 self.restoreFocus(in: target, destination: trigger == nil ? destination : nil, expected: trigger?.focus, attempt: 0) { focus in
-                    guard !self.interrupted, let focus, self.sameFocus(target: target, focus: focus), self.contextAllowsExpansion() else {
+                    guard !self.interrupted, let focus else {
+                        self.log("Ripristino del campo originale non riuscito.", app: target)
                         self.activeTrigger = nil
                         self.busy = false
                         if let trigger, !self.interrupted { self.recoverSuppressedText(trigger) }
                         else if !self.interrupted { self.onError?("Non riesco a ripristinare il campo originale in \(target.localizedName ?? "questa app"). Riapri la ricerca dal campo di testo e riprova.") }
                         return
                     }
-                    self.expansionFocus = focus
-                    self.deliver(output, snippet: snippet, deleteCount: deleteCount, trailingDelimiter: trailingDelimiter)
+                    self.deliver(output, snippet: snippet, deleteCount: deleteCount, trailingDelimiter: trailingDelimiter, target: target, focus: focus)
                 }
             }
         }
@@ -411,10 +485,13 @@ final class ExpansionEngine: ObservableObject {
         }
     }
 
-    private func focusedElement(in application: NSRunningApplication) -> AXUIElement? {
+    private func focusedElement(in application: NSRunningApplication, reportFailure: Bool = false) -> AXUIElement? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(application.processIdentifier), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let result = AXUIElementCopyAttributeValue(AXUIElementCreateApplication(application.processIdentifier), kAXFocusedUIElementAttribute as CFString, &value)
+        guard result == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            if reportFailure { log("Campo con focus non disponibile (AX \(result.rawValue)).", app: application) }
+            return nil
+        }
         return (value as! AXUIElement)
     }
 
@@ -431,15 +508,10 @@ final class ExpansionEngine: ObservableObject {
         var cursorOffset: Int? = nil
     }
 
-    private func deliver(_ output: ExpansionOutput, snippet: Snippet, deleteCount: Int, trailingDelimiter: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboardRestoration?.perform()
-        pasteboardRestoration?.cancel()
-        let backup = (pasteboard.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
-        pasteboard.clearContents()
+    private func clipboardItem(for output: ExpansionOutput, trailingDelimiter: String = "", plain: Bool) -> NSPasteboardItem {
         let item = NSPasteboardItem()
         if output.richType != .tiff { item.setString(output.text + trailingDelimiter, forType: .string) }
-        if let data = output.richData, let type = output.richType {
+        if let data = output.richData, let type = output.richType, !plain || type == .tiff {
             if type == .rtf,
                let rich = try? NSMutableAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil) {
                 if !trailingDelimiter.isEmpty { rich.append(NSAttributedString(string: trailingDelimiter)) }
@@ -448,30 +520,28 @@ final class ExpansionEngine: ObservableObject {
                 if let html = try? rich.data(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.html]) { item.setData(html, forType: .html) }
             } else { item.setData(data, forType: type) }
         }
-        pasteboard.writeObjects([item])
-        let ourChangeCount = pasteboard.changeCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self else { return }
-            guard !self.interrupted, let target = self.expansionTarget, let focus = self.expansionFocus,
-                  self.sameFocus(target: target, focus: focus), self.contextAllowsExpansion() else {
-                let trigger = self.activeTrigger
-                self.activeTrigger = nil
-                self.busy = false
-                if let trigger, !self.interrupted { self.recoverSuppressedText(trigger) }
-                return
-            }
-            self.activeTrigger = nil
-            for _ in 0..<min(deleteCount, 256) { self.sendKey(51) }
-            self.sendKey(9, flags: .maskCommand)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                guard !self.interrupted, self.sameFocus(target: target, focus: focus) else { self.busy = false; return }
-                if output.richType == .tiff && !trailingDelimiter.isEmpty { self.sendText(trailingDelimiter) }
-                let movements = output.cursorOffset.map { max(0, $0 + trailingDelimiter.count) } ?? 0
-                for _ in 0..<min(movements, 10_000) { self.sendKey(123) }
-                self.busy = false
-                self.onExpansion?(snippet)
-            }
+        return item
+    }
+
+    private func deliver(_ output: ExpansionOutput, snippet: Snippet, deleteCount: Int, trailingDelimiter: String, target: NSRunningApplication, focus: AXUIElement) {
+        defer { activeTrigger = nil }
+        let pasteboard = NSPasteboard.general
+        pasteboardRestoration?.perform()
+        pasteboardRestoration?.cancel()
+        let backup = (pasteboard.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
+        let plain = UserDefaults.standard.bool(forKey: ExpansionPreferences.plainPaste)
+        let slow = UserDefaults.standard.bool(forKey: ExpansionPreferences.slowClipboard)
+        let item = clipboardItem(for: output, trailingDelimiter: trailingDelimiter, plain: plain)
+        guard !interrupted, AXIsProcessTrusted(), sameFocus(target: target, focus: focus), isTextInput(focus),
+              store.isEnabled(snippet, appID: target.bundleIdentifier ?? "") else {
+            log("Campo cambiato prima dell’incolla.", app: target)
+            if let trigger = activeTrigger, !interrupted { recoverSuppressedText(trigger) }
+            busy = false
+            return
         }
+        // Record our ownership before writing. A newer user copy must survive restoration.
+        let ourChangeCount = pasteboard.clearContents()
+        let written = pasteboard.writeObjects([item])
         let restore = DispatchWorkItem {
             guard pasteboard.changeCount == ourChangeCount else { return }
             pasteboard.clearContents()
@@ -482,8 +552,58 @@ final class ExpansionEngine: ObservableObject {
             }
             if !objects.isEmpty { pasteboard.writeObjects(objects) }
         }
+        guard written, pasteboard.changeCount == ourChangeCount else {
+            restore.perform()
+            log("Appunti non disponibili: incolla annullato.", app: target)
+            if let trigger = activeTrigger { recoverSuppressedText(trigger) }
+            else { onError?("Impossibile preparare gli appunti. Riprova o usa Copia dalla ricerca rapida.") }
+            busy = false
+            return
+        }
         pasteboardRestoration = restore
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: restore)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (slow ? 2.0 : 0.8), execute: restore)
+
+        for _ in 0..<min(deleteCount, 256) { sendKey(51) }
+        sendKey(9, flags: .maskCommand)
+        log("⌘V inviato (\(plain ? "testo semplice" : "formato originale"), attesa appunti \(slow ? "estesa" : "normale")).", app: target)
+        let needsDelimiter = output.richType == .tiff && !trailingDelimiter.isEmpty
+        let movements = output.cursorOffset.map { max(0, $0 + trailingDelimiter.count) } ?? 0
+        guard needsDelimiter || movements > 0 else {
+            busy = false
+            onExpansion?(snippet)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (slow ? 0.35 : 0.14)) { [weak self] in
+            guard let self else { return }
+            defer { self.busy = false }
+            guard !self.interrupted, self.sameFocus(target: target, focus: focus) else {
+                self.log("Posizionamento finale saltato: il campo è cambiato.", app: target)
+                return
+            }
+            if needsDelimiter { self.sendText(trailingDelimiter) }
+            for _ in 0..<min(movements, 10_000) { self.sendKey(123) }
+            self.onExpansion?(snippet)
+        }
+    }
+
+    func copy(_ snippet: Snippet, destination: ExpansionDestination?) {
+        guard !snippet.kind.isScript else { return }
+        guard !busy else { onError?("Attendi il completamento dell’inserimento in corso."); return }
+        busy = true
+        prepareExpansion(snippet, typedAbbreviation: "", destination: destination) { [weak self] result in
+            guard let self else { return }
+            defer { self.busy = false }
+            switch result {
+            case .success(let output):
+                let item = self.clipboardItem(for: output, plain: UserDefaults.standard.bool(forKey: ExpansionPreferences.plainPaste))
+                self.pasteboardRestoration?.cancel()
+                NSPasteboard.general.clearContents()
+                if NSPasteboard.general.writeObjects([item]) { self.log("Frammento copiato manualmente negli appunti.") }
+                else { self.onError?("Impossibile scrivere negli appunti.") }
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { self.onError?(error.localizedDescription) }
+            }
+        }
     }
 
     private func sendKey(_ code: CGKeyCode, flags: CGEventFlags = []) {
@@ -589,7 +709,7 @@ final class ExpansionEngine: ObservableObject {
                 rendered = try TemplateRenderer().render(snippet.content, context: context)
             }
             let code = rendered.text
-            if [.shell, .appleScript, .javascript].contains(snippet.kind) {
+            if snippet.kind.isScript {
                 guard store.data.allowScripts else { throw LibraryError.invalid("L’esecuzione degli script è disabilitata. Abilitala nelle impostazioni solo per frammenti attendibili.") }
                 scriptQueue.async {
                     let result = Result { try LocalScriptRunner.run(code: code, kind: snippet.kind) }
@@ -764,6 +884,17 @@ private enum LocalScriptRunner {
 
 #if ENGINE_SELF_TEST
 extension ExpansionEngine {
+    fileprivate func checkClipboardCompatibility() {
+        let rtf = Data("{\\rtf1\\ansi esempio}".utf8)
+        let output = ExpansionOutput(text: "esempio", richData: rtf, richType: .rtf)
+        let plain = clipboardItem(for: output, trailingDelimiter: " ", plain: true)
+        assert(plain.string(forType: .string) == "esempio " && plain.types == [.string])
+        let rich = clipboardItem(for: output, plain: false)
+        assert(rich.string(forType: .string) == "esempio" && rich.data(forType: .rtf) != nil)
+        let image = clipboardItem(for: ExpansionOutput(text: "", richData: Data([1]), richType: .tiff), plain: true)
+        assert(image.types == [.tiff])
+    }
+
     fileprivate func checkCapturedSelection() {
         let target = NSRunningApplication.current
         let destination = ExpansionDestination(application: target, focus: nil, selectedRange: nil, selection: "selezione originale")
@@ -793,8 +924,15 @@ private enum EngineSelfTest {
         assert(Date().timeIntervalSince(start) < 7)
         try searchHotkeyChecks()
         let selectionStore = LibraryStore(url: FileManager.default.temporaryDirectory.appendingPathComponent("selection-test-\(UUID()).json"))
-        ExpansionEngine(store: selectionStore).checkCapturedSelection()
-        print("Engine: 14 script/output/timeout, captured selection and native hotkey checks passed")
+        let engine = ExpansionEngine(store: selectionStore)
+        engine.checkCapturedSelection()
+        engine.checkClipboardCompatibility()
+        assert(TextInputRole.accepts(kAXTextAreaRole, secure: false) { false })
+        assert(TextInputRole.accepts(kAXGroupRole, secure: false) { true })
+        assert(!TextInputRole.accepts(kAXGroupRole, secure: false) { false })
+        assert(!TextInputRole.accepts(kAXTextFieldRole, secure: true) { true })
+        assert(!TextInputRole.accepts("AXWebArea", secure: false) { true })
+        print("Engine: 22 script, selection, hotkey, editable role and clipboard checks passed")
     }
 
     static func searchHotkeyChecks() throws {

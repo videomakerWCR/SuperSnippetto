@@ -145,6 +145,7 @@ enum SnippetPreview {
 struct QuickSearchView: View {
     @ObservedObject var store: LibraryStore
     let insert: (Snippet) -> Void
+    let copy: (Snippet) -> Void
     @State private var query = ""
     @State private var selected: UUID?
     private var matches: [Snippet] { SnippetSearch.results(store.data.snippets, query: query) }
@@ -167,6 +168,8 @@ struct QuickSearchView: View {
             HStack {
                 Text("↑↓ seleziona · Invio inserisce · Esc chiude").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                Button("Copia") { if let snippet = selectedSnippet { copy(snippet) } }
+                    .disabled(selectedSnippet.map { $0.kind.isScript } ?? true)
                 Button("Inserisci", action: choose).keyboardShortcut(.defaultAction).disabled(selectedSnippet == nil)
             }
         }.padding(15)

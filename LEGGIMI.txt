@@ -1,4 +1,4 @@
-SUPERSNIPPETTO 0.4.0
+SUPERSNIPPETTO 0.4.1
 Implementazione macOS indipendente di un espansore di testo.
 La ricostruzione integrale di aText resta incompleta: Verifica.txt e
 Analisi/Copertura.csv descrivono puntualmente lo stato.
@@ -34,6 +34,17 @@ Un clic fuori dal pannello (anche in altre app o sul
 desktop), il passaggio a un’altra app o Esc chiudono la ricerca.
 La ricerca non richiede i permessi di espansione; l’inserimento nelle altre
 app continua a richiedere i normali consensi macOS.
+
+INCOLLA E DIAGNOSTICA
+In Impostazioni > Incolla e diagnostica puoi forzare il testo semplice
+o lasciare gli appunti disponibili più a lungo per l’app di destinazione.
+Puoi anche usare Copia nella ricerca rapida e incollare con ⌘V in Note,
+Gmail o WhatsApp Web. Copia è disponibile per testo e immagini.
+Se l’espansione si ferma, riprova nel campo che dà problemi e apri Mostra
+registro espansione prima di chiudere SuperSnippetto. Copia registro copia
+gli ultimi eventi della sessione, come riconoscimento del campo, abbreviazione
+riconosciuta e comando di incolla inviato. Il registro non conserva tasti,
+contenuto dei frammenti, pagine visitate o dati degli appunti.
 
 PREDEFINITI DEI NUOVI FRAMMENTI
 Impostazioni > Predefiniti dei nuovi frammenti > Quando espandere.

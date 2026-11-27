@@ -13,7 +13,11 @@ struct SearchHotkey: Codable, Equatable {
     }
 }
 
-enum SnippetKind: String, Codable, CaseIterable { case plain, rich, html, image, shell, appleScript, javascript }
+enum SnippetKind: String, Codable, CaseIterable {
+    case plain, rich, html, image, shell, appleScript, javascript
+
+    var isScript: Bool { [.shell, .appleScript, .javascript].contains(self) }
+}
 enum TriggerMode: String, Codable, CaseIterable { case immediate, delimiterKeep, delimiterDiscard, manual }
 enum AppScope: String, Codable, CaseIterable { case all, only, except }
 
