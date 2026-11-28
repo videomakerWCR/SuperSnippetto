@@ -15,13 +15,25 @@ Repository e release: [videomakerWCR/SuperSnippetto](https://github.com/videomak
 open SuperSnippetto.app
 ```
 
-La build scarica Sparkle 2.10.0 dalla distribuzione ufficiale e ne verifica lo SHA-256. La licenza del framework è inclusa. La build dell’app usa una firma ad hoc locale. L'icona macOS è già inclusa; per rigenerarla dal PNG originale:
+La build scarica Sparkle 2.10.0 dalla distribuzione ufficiale e ne verifica lo SHA-256. La licenza del framework è inclusa. `build.sh` usa una firma ad hoc per lo sviluppo locale. L'icona macOS è già inclusa; per rigenerarla dal PNG originale:
 
 ```sh
 ./make-icon.sh
 ```
 
 La prima volta concedi personalmente Accessibilità e Monitoraggio input dalle Impostazioni di Sistema. Questi permessi servono per l'espansione nelle altre app. L'anteprima locale dei campi non li richiede.
+
+### Installazione personale senza account Apple Developer
+
+Su ciascun Mac, apri il Terminale nella cartella dei sorgenti, esci da SuperSnippetto ed esegui:
+
+```sh
+./install-personal.sh
+```
+
+Al primo utilizzo il comando crea un certificato dedicato nel Portachiavi login di quel Mac. Compila, firma e installa l’app in `/Applications/SuperSnippetto.app`. Se il Portachiavi chiede a `codesign` di accedere alla chiave «SuperSnippetto Personal Code Signing», puoi scegliere **Consenti sempre** per autorizzare le firme successive. Concedi Accessibilità e Monitoraggio input una volta dopo il passaggio dalla release pubblica al certificato locale. La chiave privata rimane nel Portachiavi e non va copiata fra i Mac.
+
+Per aggiornare, esegui lo stesso comando dalla cartella dei nuovi sorgenti. Se usi un clone Git, aggiornalo prima con `git pull --ff-only`. Il comando riusa il certificato e verifica che la build soddisfi il requisito di firma della versione personale installata. I pacchetti pubblici non vengono installati da Sparkle nella copia personale perché sostituirebbero quella firma. Serve l’accesso in scrittura ad Applicazioni e una versione di macOS con i Command Line Tools installati.
 
 ## Funzioni disponibili
 
@@ -72,9 +84,18 @@ Build, firma e interfaccia sono verificate sul Mac locale. Dopo aver riabilitato
 
 Dalla 0.4.0 Sparkle controlla il feed della repository ogni 6 ore mentre l’app è aperta, anche con tutte le finestre chiuse. Controlli e download automatici si configurano in Impostazioni > Aggiornamenti. Il menu contiene anche Controlla aggiornamenti e, quando il pacchetto è pronto, Installa aggiornamento e riavvia. Chiudere una finestra non equivale a uscire: per installare all’uscita usa Esci dal menu.
 
-Feed e pacchetti sono firmati Ed25519; l’app richiede il feed firmato e verifica l’archivio prima dell’estrazione. Sono accettati solo pacchetti ZIP delle release di questa repository. La chiave privata resta nel Portachiavi del Mac di pubblicazione, account `it.local.SuperSnippetto.updates`, e non fa parte dei sorgenti o della release. La firma ad hoc dell’app non equivale a notarizzazione Apple; macOS può richiedere nuovamente i permessi dopo un aggiornamento.
+Feed e pacchetti sono firmati Ed25519. L’app richiede il feed firmato e verifica l’archivio prima dell’estrazione. Sono accettati solo pacchetti ZIP delle release di questa repository. La chiave privata di Sparkle resta nel Portachiavi, account `it.local.SuperSnippetto.updates`.
 
-Per pubblicare una versione successiva: incrementa versione e build in Info.plist, esegui `./test.sh` e `./make-release.sh` sul Mac con la chiave nel Portachiavi. Lo script crea archivio e checksum in `.build/releases/VERSIONE` e aggiorna il feed firmato in `Updates/appcast.xml`. Verifica il risultato, committa il feed insieme ai sorgenti, crea e invia il tag `vVERSIONE`, poi pubblica la release GitHub con ZIP e checksum. Non modificare il feed dopo la firma; non condividere la chiave privata. Conserva in modo sicuro una copia della chiave per non perdere la possibilità di aggiornare le installazioni esistenti.
+Le release fino alla 0.4.1 usano una firma ad hoc. macOS può richiedere di concedere di nuovo Accessibilità e Monitoraggio input perché la firma cambia a ogni build. Per pubblicare una release con notarizzazione Apple, lo script usa Developer ID Application e mantiene l’identificatore `it.local.SuperSnippetto`. Dopo il passaggio alla prima versione Developer ID bisogna confermare di nuovo i permessi su ogni Mac. Le versioni successive devono usare lo stesso team Apple perché macOS continui a riconoscere l’app.
+
+Per preparare una release, incrementa versione e build in Info.plist ed esegui `./test.sh`. Sul Mac di pubblicazione servono la chiave Sparkle, il certificato Developer ID Application con la sua chiave privata e un profilo di autenticazione per `notarytool` nel Portachiavi. Passa i nomi del certificato e del profilo allo script.
+
+```sh
+SUPERSNIPPETTO_SIGN_IDENTITY='Developer ID Application: Nome (TEAMID)' \
+SUPERSNIPPETTO_NOTARY_PROFILE='SuperSnippetto' ./make-release.sh
+```
+
+Lo script firma app e componenti Sparkle, attende la notarizzazione Apple e allega il ticket all’app prima di creare lo ZIP finale, il checksum e il feed firmato. Dopo aver verificato la build, pubblica ZIP e checksum su GitHub e aggiorna il feed in `main` quando gli allegati sono scaricabili. Conserva una copia sicura della chiave Sparkle per le release future.
 
 L'icona è originale, generata con il tool image_gen integrato; prompt e procedura sono in `Resources/AppIcon.prompt.txt`. La repository contiene sorgenti, test, icona ed esempi originali. Build compilate, dati personali e intermedi di analisi restano esclusi da Git.
 

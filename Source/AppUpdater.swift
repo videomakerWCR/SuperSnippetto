@@ -4,6 +4,7 @@ import Sparkle
 
 /// Sparkle validates signed feeds and EdDSA archives, stages downloads and installs atomically.
 final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
+    let personalInstall = Bundle.main.object(forInfoDictionaryKey: "SuperSnippettoPersonalInstall") as? Bool == true
     @Published private(set) var status = "Aggiornamenti automatici pronti"
     @Published private(set) var readyToInstall = false
     var beforeInstall: (() -> Bool)?
@@ -13,6 +14,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
     private var started = false
     override init() {
         super.init()
+        if personalInstall { status = "Installazione personale con firma locale" }
         controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
         controller.updater.publisher(for: \.canCheckForUpdates).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observations)
         controller.updater.publisher(for: \.lastUpdateCheckDate).sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &observations)
@@ -28,7 +30,7 @@ final class AppUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
         set { objectWillChange.send(); controller.updater.automaticallyDownloadsUpdates = newValue }
     }
     func start() {
-        guard !started else { return }
+        guard !personalInstall, !started else { return }
         controller.updater.sendsSystemProfile = false
         do { try controller.updater.start(); started = true }
         catch { status = "Aggiornamenti non disponibili: \(error.localizedDescription)" }

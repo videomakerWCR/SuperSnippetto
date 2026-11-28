@@ -24,6 +24,19 @@ private enum TextInputRole {
     }
 }
 
+private enum AbbreviationSelection {
+    static func prefix(in buffer: String, matchLength: Int, incoming: String) -> String {
+        // The event tap suppresses the incoming key, so only the earlier text is in the editor.
+        String(buffer.suffix(matchLength).dropLast(incoming.count))
+    }
+
+    static func range(before caret: CFRange, for prefix: String) -> CFRange? {
+        let length = prefix.utf16.count
+        guard caret.length == 0, caret.location >= length, caret.location != NSNotFound else { return nil }
+        return CFRange(location: caret.location - length, length: length)
+    }
+}
+
 /// Captured before the search panel takes focus; kept in memory for this insertion only.
 struct ExpansionDestination {
     let application: NSRunningApplication
@@ -60,11 +73,13 @@ final class ExpansionEngine: ObservableObject {
     private struct PendingTrigger {
         var id = UUID()
         var text: String
+        var prefix: String
         var target: NSRunningApplication
         var focus: AXUIElement
     }
     private var pendingTrigger: PendingTrigger?
     private var activeTrigger: PendingTrigger?
+    private var replacementEvents: [CGEvent]?
     private var interrupted = false
 
     private let store: LibraryStore
@@ -202,11 +217,17 @@ final class ExpansionEngine: ObservableObject {
     fileprivate func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             log(type == .tapDisabledByTimeout ? "Monitor tastiera riattivato dopo un timeout." : "Monitor tastiera riattivato dopo un’interruzione.")
+            if replacementEvents != nil { interrupted = true }
             resetBuffer()
             if running, let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
         guard event.getIntegerValueField(.eventSourceUserData) != expansionEventMarker else { return Unmanaged.passUnretained(event) }
+        if replacementEvents != nil, let deferred = event.copy() {
+            // Forward new input only once the temporary selection is replaced or collapsed.
+            replacementEvents?.append(deferred)
+            return nil
+        }
         if let trigger = activeTrigger ?? pendingTrigger,
            NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier {
             log("Espansione interrotta da un nuovo input.", app: trigger.target)
@@ -252,19 +273,19 @@ final class ExpansionEngine: ObservableObject {
         guard !typed.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) && $0 != "\n" && $0 != "\r" && $0 != "\t" }) else {
             resetBuffer(); return Unmanaged.passUnretained(event)
         }
-        buffer += typed.replacingOccurrences(of: "\r", with: "\n")
+        let normalized = typed.replacingOccurrences(of: "\r", with: "\n")
+        buffer += normalized
         buffer = String(buffer.suffix(256))
         guard let match = matchCurrentBuffer() else { return Unmanaged.passUnretained(event) }
         guard let target = NSWorkspace.shared.frontmostApplication, let focus = focusedElement else { return Unmanaged.passUnretained(event) }
         log("Abbreviazione riconosciuta.", app: target)
+        let prefix = AbbreviationSelection.prefix(in: buffer, matchLength: match.deleteCount, incoming: normalized)
         resetBuffer()
-        // The incoming key has not reached the destination. Remove only characters already delivered.
-        let deleteCount = max(0, match.deleteCount - typed.count)
-        let trigger = PendingTrigger(text: typed, target: target, focus: focus)
+        let trigger = PendingTrigger(text: typed, prefix: prefix, target: target, focus: focus)
         pendingTrigger = trigger
         DispatchQueue.main.async { [weak self] in
             guard let self, self.pendingTrigger?.id == trigger.id else { return }
-            self.expand(match.snippet, deleteCount: deleteCount, typedAbbreviation: match.typedAbbreviation, trailingDelimiter: match.trailingDelimiter)
+            self.expand(match.snippet, typedAbbreviation: match.typedAbbreviation, trailingDelimiter: match.trailingDelimiter)
         }
         return nil
     }
@@ -367,7 +388,7 @@ final class ExpansionEngine: ObservableObject {
         else { onError?("Una scorciatoia è già in uso o non è disponibile (\(result)).") }
     }
 
-    func expand(_ snippet: Snippet, deleteCount: Int = 0, typedAbbreviation: String = "", trailingDelimiter: String = "", destination: ExpansionDestination? = nil) {
+    func expand(_ snippet: Snippet, typedAbbreviation: String = "", trailingDelimiter: String = "", destination: ExpansionDestination? = nil) {
         let trigger = pendingTrigger
         pendingTrigger = nil
         let destination = destination ?? captureDestination()
@@ -411,7 +432,7 @@ final class ExpansionEngine: ObservableObject {
                 // An ordinary automatic expansion already owns the correct field.
                 // Don't reactivate its app or yield to later keystrokes before pasting.
                 if let trigger, self.sameFocus(target: target, focus: trigger.focus) {
-                    self.deliver(output, snippet: snippet, deleteCount: deleteCount, trailingDelimiter: trailingDelimiter, target: target, focus: trigger.focus)
+                    self.deliver(output, snippet: snippet, trailingDelimiter: trailingDelimiter, target: target, focus: trigger.focus)
                     return
                 }
                 if #available(macOS 14, *) { NSApp.yieldActivation(to: target) }
@@ -425,7 +446,7 @@ final class ExpansionEngine: ObservableObject {
                         else if !self.interrupted { self.onError?("Non riesco a ripristinare il campo originale in \(target.localizedName ?? "questa app"). Riapri la ricerca dal campo di testo e riprova.") }
                         return
                     }
-                    self.deliver(output, snippet: snippet, deleteCount: deleteCount, trailingDelimiter: trailingDelimiter, target: target, focus: focus)
+                    self.deliver(output, snippet: snippet, trailingDelimiter: trailingDelimiter, target: target, focus: focus)
                 }
             }
         }
@@ -523,8 +544,126 @@ final class ExpansionEngine: ObservableObject {
         return item
     }
 
-    private func deliver(_ output: ExpansionOutput, snippet: Snippet, deleteCount: Int, trailingDelimiter: String, target: NSRunningApplication, focus: AXUIElement) {
-        defer { activeTrigger = nil }
+    private func selectionRange(in focus: AXUIElement) -> CFRange? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focus, kAXSelectedTextRangeAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil
+    }
+
+    private func selectionText(in focus: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(focus, kAXSelectedTextAttribute as CFString, &value) == .success else { return nil }
+        return value as? String
+    }
+
+    private func selectionMatches(_ prefix: String, in focus: AXUIElement, expectedRange: CFRange?) -> Bool? {
+        let currentRange = selectionRange(in: focus)
+        if let expectedRange, let currentRange,
+           currentRange.location != expectedRange.location || currentRange.length != expectedRange.length { return false }
+        if let text = selectionText(in: focus), !text.isEmpty || (currentRange?.length ?? 0) == 0 { return text == prefix }
+        if var currentRange, let rangeValue = AXValueCreate(.cfRange, &currentRange) {
+            var value: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(focus, kAXStringForRangeParameterizedAttribute as CFString, rangeValue, &value) == .success,
+               let text = value as? String { return text == prefix }
+        }
+        return expectedRange != nil && currentRange != nil ? true : nil
+    }
+
+    private func replayReplacementInput() {
+        let deferred = replacementEvents ?? []
+        replacementEvents = nil
+        for event in deferred {
+            event.setIntegerValueField(.eventSourceUserData, value: expansionEventMarker)
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func deliver(_ output: ExpansionOutput, snippet: Snippet, trailingDelimiter: String, target: NSRunningApplication, focus: AXUIElement) {
+        guard let trigger = activeTrigger, !trigger.prefix.isEmpty else {
+            if !paste(output, snippet: snippet, trailingDelimiter: trailingDelimiter, target: target, focus: focus) {
+                if let trigger = activeTrigger, !interrupted { recoverSuppressedText(trigger) }
+                busy = false
+            }
+            activeTrigger = nil
+            return
+        }
+
+        guard !interrupted, sameFocus(target: target, focus: focus) else {
+            log("Sostituzione annullata: il campo è cambiato.", app: target)
+            activeTrigger = nil
+            busy = false
+            return
+        }
+        let original = selectionRange(in: focus)
+        guard (original?.length ?? 0) == 0, selectionText(in: focus)?.isEmpty != false else {
+            log("Sostituzione annullata: era già presente una selezione.", app: target)
+            activeTrigger = nil
+            busy = false
+            if !interrupted { recoverSuppressedText(trigger) }
+            return
+        }
+        let expected = original.flatMap { AbbreviationSelection.range(before: $0, for: trigger.prefix) }
+        var selectionRequested = false
+        replacementEvents = []
+
+        func finish(ready: Bool) {
+            if ready, paste(output, snippet: snippet, trailingDelimiter: trailingDelimiter, target: target, focus: focus) {
+                activeTrigger = nil
+                return
+            }
+            log("Sostituzione annullata: selezione o contesto non confermati.", app: target)
+            if sameFocus(target: target, focus: focus) {
+                // A right arrow collapses our backwards selection to its end before input resumes.
+                if selectionRequested, selectionRange(in: focus)?.length != 0 { sendKey(124) }
+                sendText(trigger.text)
+            }
+            busy = false
+            activeTrigger = nil
+            replayReplacementInput()
+        }
+
+        func selectUsingKeys(remaining: Int) {
+            guard !interrupted, !IsSecureEventInputEnabled(),
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else { finish(ready: false); return }
+            if remaining == 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(55)) {
+                    guard !self.interrupted, self.sameFocus(target: target, focus: focus) else { finish(ready: false); return }
+                    let matches = self.selectionMatches(trigger.prefix, in: focus, expectedRange: expected)
+                    if matches != false {
+                        self.log(matches == true ? "Abbreviazione selezionata e verificata (tastiera)." : "Selezione da tastiera: l’editor non espone il testo selezionato.", app: target)
+                    }
+                    finish(ready: matches ?? true)
+                }
+                return
+            }
+            selectionRequested = true
+            sendKey(123, flags: .maskShift)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(10)) { selectUsingKeys(remaining: remaining - 1) }
+        }
+
+        var range = expected ?? CFRange()
+        if expected != nil, let value = AXValueCreate(.cfRange, &range),
+           AXUIElementSetAttributeValue(focus, kAXSelectedTextRangeAttribute as CFString, value) == .success {
+            selectionRequested = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(55)) {
+                guard !self.interrupted, self.sameFocus(target: target, focus: focus) else { finish(ready: false); return }
+                if self.selectionMatches(trigger.prefix, in: focus, expectedRange: expected) == true {
+                    self.log("Abbreviazione selezionata e verificata (Accessibilità).", app: target)
+                    finish(ready: true)
+                } else if let current = self.selectionRange(in: focus), current.length == 0, current.location == original?.location {
+                    selectUsingKeys(remaining: trigger.prefix.count)
+                } else {
+                    finish(ready: false)
+                }
+            }
+        } else {
+            selectUsingKeys(remaining: trigger.prefix.count)
+        }
+    }
+
+    private func paste(_ output: ExpansionOutput, snippet: Snippet, trailingDelimiter: String, target: NSRunningApplication, focus: AXUIElement) -> Bool {
         let pasteboard = NSPasteboard.general
         pasteboardRestoration?.perform()
         pasteboardRestoration?.cancel()
@@ -535,9 +674,7 @@ final class ExpansionEngine: ObservableObject {
         guard !interrupted, AXIsProcessTrusted(), sameFocus(target: target, focus: focus), isTextInput(focus),
               store.isEnabled(snippet, appID: target.bundleIdentifier ?? "") else {
             log("Campo cambiato prima dell’incolla.", app: target)
-            if let trigger = activeTrigger, !interrupted { recoverSuppressedText(trigger) }
-            busy = false
-            return
+            return false
         }
         // Record our ownership before writing. A newer user copy must survive restoration.
         let ourChangeCount = pasteboard.clearContents()
@@ -555,27 +692,28 @@ final class ExpansionEngine: ObservableObject {
         guard written, pasteboard.changeCount == ourChangeCount else {
             restore.perform()
             log("Appunti non disponibili: incolla annullato.", app: target)
-            if let trigger = activeTrigger { recoverSuppressedText(trigger) }
-            else { onError?("Impossibile preparare gli appunti. Riprova o usa Copia dalla ricerca rapida.") }
-            busy = false
-            return
+            if activeTrigger == nil { onError?("Impossibile preparare gli appunti. Riprova o usa Copia dalla ricerca rapida.") }
+            return false
         }
         pasteboardRestoration = restore
         DispatchQueue.main.asyncAfter(deadline: .now() + (slow ? 2.0 : 0.8), execute: restore)
 
-        for _ in 0..<min(deleteCount, 256) { sendKey(51) }
         sendKey(9, flags: .maskCommand)
         log("⌘V inviato (\(plain ? "testo semplice" : "formato originale"), attesa appunti \(slow ? "estesa" : "normale")).", app: target)
         let needsDelimiter = output.richType == .tiff && !trailingDelimiter.isEmpty
         let movements = output.cursorOffset.map { max(0, $0 + trailingDelimiter.count) } ?? 0
         guard needsDelimiter || movements > 0 else {
             busy = false
+            replayReplacementInput()
             onExpansion?(snippet)
-            return
+            return true
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + (slow ? 0.35 : 0.14)) { [weak self] in
             guard let self else { return }
-            defer { self.busy = false }
+            defer {
+                self.busy = false
+                self.replayReplacementInput()
+            }
             guard !self.interrupted, self.sameFocus(target: target, focus: focus) else {
                 self.log("Posizionamento finale saltato: il campo è cambiato.", app: target)
                 return
@@ -584,6 +722,7 @@ final class ExpansionEngine: ObservableObject {
             for _ in 0..<min(movements, 10_000) { self.sendKey(123) }
             self.onExpansion?(snippet)
         }
+        return true
     }
 
     func copy(_ snippet: Snippet, destination: ExpansionDestination?) {
@@ -932,7 +1071,19 @@ private enum EngineSelfTest {
         assert(!TextInputRole.accepts(kAXGroupRole, secure: false) { false })
         assert(!TextInputRole.accepts(kAXTextFieldRole, secure: true) { true })
         assert(!TextInputRole.accepts("AXWebArea", secure: false) { true })
-        print("Engine: 22 script, selection, hotkey, editable role and clipboard checks passed")
+        assert(AbbreviationSelection.prefix(in: "prima /imola", matchLength: 6, incoming: "a") == "/imol")
+        assert(AbbreviationSelection.prefix(in: "prima /imola\n", matchLength: 7, incoming: "\n") == "/imola")
+        assert(AbbreviationSelection.prefix(in: "!", matchLength: 1, incoming: "!").isEmpty)
+        let unicodeRange = AbbreviationSelection.range(before: CFRange(location: 8, length: 0), for: "/🙂")
+        assert(unicodeRange?.location == 5 && unicodeRange?.length == 3)
+        if let unicodeRange {
+            let oldText = "ciao /🙂 e buona giornata" as NSString
+            let newText = oldText.replacingCharacters(in: NSRange(location: unicodeRange.location, length: unicodeRange.length), with: "Imola (BO)")
+            assert(newText == "ciao Imola (BO) e buona giornata")
+        }
+        assert(AbbreviationSelection.range(before: CFRange(location: 8, length: 1), for: "/🙂") == nil)
+        assert(AbbreviationSelection.range(before: CFRange(location: 1, length: 0), for: "/🙂") == nil)
+        print("Engine: 29 script, selection, hotkey, editable role, clipboard and abbreviation checks passed")
     }
 
     static func searchHotkeyChecks() throws {

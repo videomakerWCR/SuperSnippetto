@@ -1,4 +1,4 @@
-SUPERSNIPPETTO 0.4.1
+SUPERSNIPPETTO 0.4.2
 Implementazione macOS indipendente di un espansore di testo.
 La ricostruzione integrale di aText resta incompleta: Verifica.txt e
 Analisi/Copertura.csv descrivono puntualmente lo stato.
