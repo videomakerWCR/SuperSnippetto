@@ -6,6 +6,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>SuperSnippetto</title>
         <item>
+            <title>0.4.3</title>
+            <pubDate>Mon, 30 Nov 2026 10:43:40 +0100</pubDate>
+            <link>https://github.com/videomakerWCR/SuperSnippetto</link>
+            <sparkle:version>12</sparkle:version>
+            <sparkle:shortVersionString>0.4.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/videomakerWCR/SuperSnippetto/releases/download/v0.4.3/SuperSnippetto-0.4.3-macOS-arm64.zip" length="3432209" type="application/octet-stream" sparkle:edSignature="dhDV/862/rOx/xVYK7nmRZqDW8zDo86LbjSBny0edPtA/IIXd5ttJusQ2nU1bZpp7ev4ZxzFr4XHebJJPxOeDg=="/>
+        </item>
+        <item>
             <title>0.4.2</title>
             <pubDate>Mon, 30 Nov 2026 10:13:48 +0100</pubDate>
             <link>https://github.com/videomakerWCR/SuperSnippetto</link>
@@ -38,6 +48,6 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: D8dBWqmTu2q8eRt7vkqy8c82JM/VzBKNKLMBn2TMuhc0d2v4lm1i2bWTY8VllZb7darXRdTdPiCbvdyvDV0HAg==
-length: 2786
+edSignature: iBJGTrOxGiI5v92kQae3Bx5lYhc6idubmKABBFb8oYDMF5Sz9q/kffrkOtdJoHZe1C+Wdu0OTJ9HOZ4Ryg+hAw==
+length: 3569
 -->
