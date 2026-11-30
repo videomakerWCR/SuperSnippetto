@@ -27,7 +27,8 @@ final class DesktopDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let controller = DesktopController.current else { return .terminateNow }
-        return controller.saveBeforeExit() ? .terminateNow : .terminateCancel
+        guard controller.saveBeforeExit() else { controller.updater.cancelTermination(); return .terminateCancel }
+        return controller.updater.preparePersonalUpdateOnQuit() ? .terminateNow : .terminateCancel
     }
 }
 
@@ -195,10 +196,8 @@ struct MenuContent: View {
         Button("Apri libreria") { controller.showInDock(); openWindow(id: "library"); NSApp.activate(ignoringOtherApps: true) }
         if #available(macOS 14, *) { SettingsLink { Text("Impostazioni…") } }
         else { Button("Impostazioni…") { NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil); NSApp.activate(ignoringOtherApps: true) } }
-        if !updater.personalInstall {
-            if updater.readyToInstall { Button("Installa aggiornamento e riavvia", action: updater.install) }
-            else { Button("Controlla aggiornamenti…", action: updater.check).disabled(!updater.canCheck) }
-        }
+        if updater.readyToInstall { Button("Installa aggiornamento e riavvia", action: updater.install) }
+        else { Button("Controlla aggiornamenti…", action: updater.check).disabled(!updater.canCheck) }
         Divider()
         ForEach(store.data.snippets.filter { $0.enabled }.prefix(18)) { snippet in
             Button(snippet.title.isEmpty ? snippet.abbreviation : snippet.title) { engine.expand(snippet) }
@@ -589,19 +588,18 @@ struct PreferencesView: View {
             Section("Aggiornamenti") {
                 if updater.personalInstall {
                     Text("Installazione personale con firma locale")
-                    Text("Per aggiornare, scarica e apri l’installer personale della nuova versione.")
+                    Text("Gli aggiornamenti riusano il certificato del Portachiavi. Se la chiave non è disponibile, la versione installata resta utilizzabile.")
                         .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Toggle("Controlla aggiornamenti in background", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
-                    Toggle("Scarica e prepara automaticamente gli aggiornamenti", isOn: Binding(get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 })).disabled(!updater.automaticChecks)
-                    Text(updater.status).font(.caption).foregroundStyle(.secondary)
-                    if let date = updater.lastCheck { Text("Ultimo controllo: \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
-                    HStack {
-                        Button("Controlla adesso", action: updater.check).disabled(!updater.canCheck)
-                        if updater.readyToInstall { Button("Installa e riavvia", action: updater.install) }
-                    }
-                    Text("Controllo ogni 6 ore. I download firmati vengono preparati in background e installati quando esci dall’app, oppure con Installa e riavvia. Chiudere la finestra lascia SuperSnippetto nella barra dei menu, senza icona nel Dock.").font(.caption).foregroundStyle(.secondary)
                 }
+                Toggle("Controlla aggiornamenti in background", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
+                Toggle("Scarica e prepara automaticamente gli aggiornamenti", isOn: Binding(get: { updater.automaticDownloads }, set: { updater.automaticDownloads = $0 })).disabled(!updater.automaticChecks)
+                Text(updater.status).font(.caption).foregroundStyle(.secondary)
+                if let date = updater.lastCheck { Text("Ultimo controllo: \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Controlla adesso", action: updater.check).disabled(!updater.canCheck)
+                    if updater.readyToInstall { Button("Installa e riavvia", action: updater.install) }
+                }
+                Text("Controllo ogni 6 ore. I download firmati vengono preparati in background e installati quando esci dall’app, oppure con Installa e riavvia. Chiudere la finestra lascia SuperSnippetto nella barra dei menu, senza icona nel Dock.").font(.caption).foregroundStyle(.secondary)
                 Button("Apri le release") { NSWorkspace.shared.open(UpdateSource.repository.appendingPathComponent("releases")) }
             }
             Section("Ricerca rapida") {

@@ -29,7 +29,7 @@ Scarica dalla release lo ZIP `SuperSnippetto-VERSIONE-installer-macOS-arm64.zip`
 
 Su ogni Mac l’installer usa il certificato personale presente nel Portachiavi login. Se manca, lo crea durante l’installazione. Se il Portachiavi chiede a `codesign` di accedere alla chiave, puoi autorizzarlo dalla finestra di macOS. Il passaggio da una firma diversa o la perdita della chiave originale richiedono di concedere di nuovo Accessibilità e Monitoraggio input. Con la stessa chiave, l’installer verifica che la nuova build soddisfi il requisito di firma della precedente.
 
-Per aggiornare, apri l’installer personale della nuova versione. Le installazioni personali usano questo percorso invece del canale Sparkle. L’installer pubblico è firmato ad hoc, quindi macOS potrebbe richiedere un’approvazione prima dell’apertura.
+Per passare dalla 0.4.2 personale alla 0.4.3 usa l’installer una volta. Dalla 0.4.3 l’app controlla il feed firmato, prepara lo ZIP in background e lo installa all’uscita o con **Installa e riavvia**. Durante l’aggiornamento la nuova app è firmata con la chiave già nel Portachiavi e deve soddisfare il requisito di firma della versione installata. Se la chiave non è accessibile, l’aggiornamento si ferma. L’installer pubblico è firmato ad hoc e macOS potrebbe richiedere un’approvazione prima dell’apertura.
 
 Per produrre l’installer dai sorgenti sul Mac di sviluppo esegui `./make-personal-installer.sh`. Resta disponibile anche l’installazione diretta dai sorgenti:
 

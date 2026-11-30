@@ -4,11 +4,20 @@ cd "${0:A:h}"
 
 build_only=false
 archive=''
+expected_digest=''
+expected_build=''
 case "${1:-}" in
   '') ;;
   --build-only) build_only=true ;;
   --archive) archive=${2:?Archivio dell’app compilata mancante.} ;;
-  *) print -u2 'Uso: ./install-personal.sh [--build-only | --archive PERCORSO]'; exit 2 ;;
+  --verified-update)
+    archive=${2:?Archivio mancante.}
+    expected_digest=${3:?SHA-256 mancante.}
+    expected_build=${4:?Build mancante.}
+    [[ "$expected_digest" =~ '^[a-f0-9]{64}$' && "$expected_build" =~ '^[1-9][0-9]{0,8}$' ]] || exit 2
+    [[ $(/usr/bin/shasum -a 256 "$archive" | cut -d ' ' -f1) == "$expected_digest" ]] || { print -u2 'Il pacchetto è cambiato dopo la verifica.'; exit 1; }
+    ;;
+  *) print -u2 'Modalità di installazione sconosciuta.'; exit 2 ;;
 esac
 
 name='SuperSnippetto Personal Code Signing'
@@ -58,6 +67,10 @@ if ! $build_only; then
     fi
   fi
 fi
+if [[ -n "$expected_build" && -z "$previous_requirement" ]]; then
+  print -u2 'L’app installata non ha una firma personale da conservare.'
+  exit 1
+fi
 
 personal_app="$work_dir/SuperSnippetto.app"
 if [[ -n "$archive" ]]; then
@@ -73,6 +86,10 @@ if [[ -n "$previous_version" ]] && ! is-at-least "$previous_version" "$incoming_
   print -u2 'È già installata una versione più recente di SuperSnippetto.'
   exit 1
 fi
+if [[ -n "$expected_build" && ( "$incoming_version" != "$expected_build" || "$incoming_version" == "$previous_version" ) ]]; then
+  print -u2 'La build scaricata non corrisponde al nuovo aggiornamento.'
+  exit 1
+fi
 
 find_identifiers() {
   security find-identity -p codesigning "$keychain" |
@@ -86,6 +103,10 @@ fi
 identity=$(find_identifiers)
 replaced_identity=false
 if [[ -z "$identity" ]]; then
+  if [[ -n "$expected_build" ]]; then
+    print -u2 'La chiave personale non è disponibile nel Portachiavi. L’aggiornamento è stato annullato per mantenere i permessi.'
+    exit 1
+  fi
   if security find-certificate -c "$name" "$keychain" >/dev/null 2>&1; then
     print -u2 'La chiave di firma personale non è accessibile. Sblocca il Portachiavi login e riprova con la chiave originale.'
     exit 1

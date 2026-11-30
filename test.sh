@@ -3,8 +3,8 @@ set -euo pipefail
 cd "${0:A:h}"
 task_test_dir="$(mktemp -d "${TMPDIR:-/tmp}/espanso-tests.XXXXXX")"
 trap 'rm -rf "$task_test_dir"' EXIT
-xcrun swiftc -swift-version 5 -module-cache-path "$task_test_dir/cache" Source/UpdateSource.swift Tests/UpdateTests.swift -o "$task_test_dir/UpdateTests"
-"$task_test_dir/UpdateTests" "$PWD/Info.plist"
+xcrun swiftc -swift-version 5 -module-cache-path "$task_test_dir/cache" Source/UpdateSource.swift Source/PersonalUpdatePackage.swift Tests/UpdateTests.swift -o "$task_test_dir/UpdateTests"
+"$task_test_dir/UpdateTests" "$PWD/Info.plist" "$PWD/Updates/appcast.xml"
 xcrun swiftc -swift-version 5 -module-cache-path "$task_test_dir/cache" Source/Core.swift Source/LZ4Frame.swift Source/ATextImport.swift Source/LegacyAText.swift Source/ATextMacros.swift Tests/CoreTests.swift -o "$task_test_dir/CoreTests"
 "$task_test_dir/CoreTests"
 xcrun swiftc -swift-version 5 -module-cache-path "$task_test_dir/cache" Source/Core.swift Source/LZ4Frame.swift Source/ATextImport.swift Source/LegacyAText.swift Source/ATextMacros.swift Source/QuickSearch.swift Tests/QuickSearchTests.swift -o "$task_test_dir/QuickSearchTests"
