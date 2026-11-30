@@ -25,15 +25,19 @@ La prima volta concedi personalmente Accessibilità e Monitoraggio input dalle I
 
 ### Installazione personale senza account Apple Developer
 
-Su ciascun Mac, apri il Terminale nella cartella dei sorgenti, esci da SuperSnippetto ed esegui:
+Scarica dalla release lo ZIP `SuperSnippetto-VERSIONE-installer-macOS-arm64.zip`. Estrai il file, esci da SuperSnippetto dal menu nella barra di macOS e apri **Installa SuperSnippetto.app**. Premi **Installa o aggiorna**. L’installer contiene già la build per Apple Silicon e richiede macOS 13 o successivo.
+
+Su ogni Mac l’installer usa il certificato personale presente nel Portachiavi login. Se manca, lo crea durante l’installazione. Se il Portachiavi chiede a `codesign` di accedere alla chiave, puoi autorizzarlo dalla finestra di macOS. Il passaggio da una firma diversa o la perdita della chiave originale richiedono di concedere di nuovo Accessibilità e Monitoraggio input. Con la stessa chiave, l’installer verifica che la nuova build soddisfi il requisito di firma della precedente.
+
+Per aggiornare, apri l’installer personale della nuova versione. Le installazioni personali usano questo percorso invece del canale Sparkle. L’installer pubblico è firmato ad hoc, quindi macOS potrebbe richiedere un’approvazione prima dell’apertura.
+
+Per produrre l’installer dai sorgenti sul Mac di sviluppo esegui `./make-personal-installer.sh`. Resta disponibile anche l’installazione diretta dai sorgenti:
 
 ```sh
 ./install-personal.sh
 ```
 
-Al primo utilizzo il comando crea un certificato dedicato nel Portachiavi login di quel Mac. Compila, firma e installa l’app in `/Applications/SuperSnippetto.app`. Se il Portachiavi chiede a `codesign` di accedere alla chiave «SuperSnippetto Personal Code Signing», puoi scegliere **Consenti sempre** per autorizzare le firme successive. Concedi Accessibilità e Monitoraggio input una volta dopo il passaggio dalla release pubblica al certificato locale. La chiave privata rimane nel Portachiavi e non va copiata fra i Mac.
-
-Per aggiornare, esegui lo stesso comando dalla cartella dei nuovi sorgenti. Se usi un clone Git, aggiornalo prima con `git pull --ff-only`. Il comando riusa il certificato e verifica che la build soddisfi il requisito di firma della versione personale installata. I pacchetti pubblici non vengono installati da Sparkle nella copia personale perché sostituirebbero quella firma. Serve l’accesso in scrittura ad Applicazioni e una versione di macOS con i Command Line Tools installati.
+Questa variante compila l’app e richiede i Command Line Tools. I due installer installano in `/Applications/SuperSnippetto.app` e richiedono accesso in scrittura ad Applicazioni.
 
 ## Funzioni disponibili
 

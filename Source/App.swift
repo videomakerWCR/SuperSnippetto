@@ -589,7 +589,7 @@ struct PreferencesView: View {
             Section("Aggiornamenti") {
                 if updater.personalInstall {
                     Text("Installazione personale con firma locale")
-                    Text("Per aggiornare, esegui install-personal.sh dalla nuova versione dei sorgenti su questo Mac.")
+                    Text("Per aggiornare, scarica e apri l’installer personale della nuova versione.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Toggle("Controlla aggiornamenti in background", isOn: Binding(get: { updater.automaticChecks }, set: { updater.automaticChecks = $0 }))
